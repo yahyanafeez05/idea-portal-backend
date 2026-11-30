@@ -583,6 +583,46 @@ class AuthBackendTests(TestCase):
         self.assertEqual(data['user']['workspace_label'], 'TEACHER WORKSPACE')
         self.assertEqual(data['user']['redirect_url'], '/teacher/dashboard')
 
+    def test_registration_with_mentor_vec_teacher_code(self):
+        """
+        Verify teacher account creation with the authorized teacher code 'Mentor-VEC'.
+        Tests exact case and case-insensitivity.
+        """
+        payload = {
+            'full_name': 'Baskar Teacher',
+            'account_type': 'Teacher',
+            'teacher_sign_in_code': 'Mentor-VEC',
+            'email': 'mentor.baskar@nodetheory.com',
+            'password': 'StrongPassword2026!'
+        }
+        response = self.client.post(
+            self.register_url,
+            data=json.dumps(payload),
+            content_type='application/json'
+        )
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['user']['account_type'], 'teacher')
+        self.assertTrue(data['user']['is_teacher'])
+        self.assertEqual(data['user']['workspace_label'], 'TEACHER WORKSPACE')
+
+        # Test case-insensitivity (e.g. mentor-vec or MENTOR-VEC)
+        payload2 = {
+            'full_name': 'Another Teacher',
+            'account_type': 'Teacher',
+            'teacher_sign_in_code': 'mentor-vec',
+            'email': 'another.mentor@nodetheory.com',
+            'password': 'StrongPassword2026!'
+        }
+        res2 = self.client.post(
+            self.register_url,
+            data=json.dumps(payload2),
+            content_type='application/json'
+        )
+        self.assertEqual(res2.status_code, 201)
+        self.assertTrue(res2.json()['success'])
+
     def test_registration_rejects_unselected_dropdown_placeholders(self):
         """
         Verify that submitting default unselected dropdown options
@@ -4325,6 +4365,302 @@ class TeacherActivityNotificationsBackendTests(TestCase):
         self.assertEqual(teacher_data['modal']['title'], 'Teacher activity')
         self.assertEqual(teacher_data['notifications'][0]['title'], 'Review queue')
         self.assertEqual(teacher_data['notifications'][0]['tag'], '')
+
+
+class NetworkAndCORSConnectionTests(TestCase):
+    """
+    Tests ensuring frontend cross-origin requests, preflight OPTIONS,
+    and non-trailing-slash API posts connect reliably to Django's database
+    without triggering browser Network Errors.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        self.vercel_origin = 'https://idea-portal-frontend-plum.vercel.app'
+
+    def test_preflight_options_cors_credentials_compliance(self):
+        """
+        Verify that OPTIONS preflight returns exact origin with credentials: true
+        and reflects request headers so browsers never block with a CORS Network Error.
+        """
+        res = self.client.options(
+            '/api/auth/register',
+            HTTP_ORIGIN=self.vercel_origin,
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS='content-type, authorization, x-client-version'
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers.get('Access-Control-Allow-Origin'), self.vercel_origin)
+        self.assertEqual(res.headers.get('Access-Control-Allow-Credentials'), 'true')
+        self.assertIn('authorization', res.headers.get('Access-Control-Allow-Headers').lower())
+
+    def test_post_without_trailing_slash_preserves_post_payload(self):
+        """
+        Verify that POST /api/auth/register (without trailing slash) executes directly
+        without a 301 Moved Permanently redirect that drops POST payloads.
+        """
+        payload = {
+            'email': 'direct_post@example.com',
+            'password': 'Password123!',
+            'full_name': 'Direct Post User',
+            'department': 'Computer Science and Engineering',
+            'account_type': 'student'
+        }
+        res = self.client.post(
+            '/api/auth/register',
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_ORIGIN=self.vercel_origin
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertTrue(res.json()['success'])
+        self.assertEqual(res.headers.get('Access-Control-Allow-Origin'), self.vercel_origin)
+        self.assertEqual(res.headers.get('Access-Control-Allow-Credentials'), 'true')
+
+        # Verify persisted in SQLite database
+        self.assertTrue(User.objects.filter(email='direct_post@example.com').exists())
+
+    def test_flexible_url_routing(self):
+        """
+        Verify endpoints work with /api/, /auth/, or short route prefixes.
+        """
+        payload = {
+            'email': 'flex_route@example.com',
+            'password': 'Password123!',
+            'full_name': 'Flex Route User',
+            'department': 'Information Technology',
+            'account_type': 'student'
+        }
+        res1 = self.client.post('/auth/register', data=json.dumps(payload), content_type='application/json')
+        self.assertEqual(res1.status_code, 201)
+        self.assertTrue(User.objects.filter(email='flex_route@example.com').exists())
+
+    def test_rouf_dashboard_access_and_greeting(self):
+        """
+        Verify rouf account in SQLite database fetches dashboard with 'Good morning, rouf ✦'.
+        """
+        rouf = User.objects.filter(email='rouf@gmail.com').first()
+        if not rouf:
+            rouf = User.objects.create_user(
+                email='rouf@gmail.com',
+                password='Password123!',
+                full_name='rouf',
+                account_type=AccountType.STUDENT,
+                department='Cyber Security'
+            )
+        token = AuthToken.create_for_user(rouf)
+
+        res = self.client.get(
+            '/api/dashboard',
+            HTTP_AUTHORIZATION=f'Bearer {token.key}',
+            HTTP_ORIGIN=self.vercel_origin
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['user']['email'], 'rouf@gmail.com')
+        self.assertEqual(data['workspace']['name'], 'rouf')
+        self.assertIn('rouf', data['workspace']['full_greeting'])
+
+
+class ProjectAutomaticStatusProgressTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.teacher = User.objects.create_user(
+            email='baskar.test@gmail.com',
+            password='TestPassword123!',
+            full_name='baskar',
+            account_type=AccountType.TEACHER,
+            department='Design & Technology'
+        )
+        self.teacher_token = AuthToken.create_for_user(self.teacher)
+
+        self.student = User.objects.create_user(
+            email='faris.test@gmail.com',
+            password='TestPassword123!',
+            full_name='faris',
+            account_type=AccountType.STUDENT,
+            department='Cyber Security'
+        )
+        self.student_token = AuthToken.create_for_user(self.student)
+
+    def test_project_creation_defaults_to_not_started_and_zero_percent(self):
+        """
+        When a project is created, it is automatically initialized as 'Not started' with 0% progress.
+        """
+        res = self.client.post(
+            '/api/projects/',
+            data=json.dumps({
+                'title': 'Digitisation of Paper and Photographed ECGs with Arrhythmia Flagging',
+                'description': 'Biomedical AI project'
+            }),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {self.student_token.key}'
+        )
+        self.assertEqual(res.status_code, 201)
+        data = res.json()
+        self.assertTrue(data['success'])
+        proj = data['project']
+        self.assertEqual(proj['status'], 'not_started')
+        self.assertEqual(proj['status_display'], 'Not started')
+        self.assertEqual(proj['progress'], 0)
+        self.assertEqual(proj['badge_color'], 'red')
+
+    def test_file_upload_transitions_to_in_progress_and_fifty_percent(self):
+        """
+        When a file is uploaded to the project, status transitions automatically to 'in_progress' (50%).
+        """
+        project = Project.objects.create(
+            title='AI-Based Brain Aneurysm Triage on CT and MR Angiography',
+            owner=self.student,
+            department='Cyber Security',
+            status=ProjectStatus.NOT_STARTED,
+            progress=0
+        )
+        fake_video = SimpleUploadedFile("aneurysm_scan.mp4", b"video-binary-data", content_type="video/mp4")
+        upload_res = self.client.post(
+            f'/api/projects/{project.id}/files/',
+            {'file': fake_video},
+            HTTP_AUTHORIZATION=f'Bearer {self.student_token.key}'
+        )
+        self.assertEqual(upload_res.status_code, 201)
+        data = upload_res.json()
+        proj = data['project']
+        self.assertEqual(proj['status'], 'in_progress')
+        self.assertEqual(proj['status_display'], 'In progress')
+        self.assertEqual(proj['progress'], 50)
+        self.assertEqual(proj['badge_color'], 'amber')
+        self.assertEqual(proj['files_count'], 1)
+
+        # Refresh project from db
+        project.refresh_from_db()
+        self.assertEqual(project.status, ProjectStatus.IN_PROGRESS)
+        self.assertEqual(project.progress, 50)
+
+    def test_file_removal_reverts_to_not_started_and_zero_percent(self):
+        """
+        When all files are removed, the project reverts to 'not_started' and 0% progress.
+        """
+        project = Project.objects.create(
+            title='AI-Based Brain Aneurysm Triage',
+            owner=self.student,
+            department='Cyber Security',
+            status=ProjectStatus.IN_PROGRESS,
+            progress=50
+        )
+        pfile = ProjectFile.objects.create(
+            project=project,
+            file=SimpleUploadedFile("temp.mp4", b"data", content_type="video/mp4"),
+            filename="temp.mp4",
+            uploaded_by=self.student
+        )
+        self.assertEqual(project.files.count(), 1)
+
+        del_res = self.client.delete(
+            f'/api/projects/{project.id}/files/{pfile.id}/',
+            HTTP_AUTHORIZATION=f'Bearer {self.student_token.key}'
+        )
+        self.assertEqual(del_res.status_code, 200)
+        del_data = del_res.json()
+        self.assertEqual(del_data['project']['status'], 'not_started')
+        self.assertEqual(del_data['project']['progress'], 0)
+        self.assertEqual(del_data['project']['badge_color'], 'red')
+
+        project.refresh_from_db()
+        self.assertEqual(project.status, ProjectStatus.NOT_STARTED)
+        self.assertEqual(project.progress, 0)
+
+    def test_manual_completed_status_is_immutable_to_files(self):
+        """
+        Manual completion status ('completed' or 'approved') is never overwritten or downgraded by uploading or deleting files.
+        """
+        project = Project.objects.create(
+            title='Completed AI Research',
+            owner=self.student,
+            department='Cyber Security',
+            status=ProjectStatus.COMPLETED,
+            progress=100
+        )
+        pfile = ProjectFile.objects.create(
+            project=project,
+            file=SimpleUploadedFile("report.pdf", b"pdf-data", content_type="application/pdf"),
+            filename="report.pdf",
+            uploaded_by=self.student
+        )
+        # Deleting the file must not downgrade completed status
+        del_res = self.client.delete(
+            f'/api/projects/{project.id}/files/{pfile.id}/',
+            HTTP_AUTHORIZATION=f'Bearer {self.student_token.key}'
+        )
+        self.assertEqual(del_res.status_code, 200)
+        project.refresh_from_db()
+        self.assertEqual(project.status, ProjectStatus.COMPLETED)
+        self.assertEqual(project.progress, 100)
+
+    def test_teacher_dashboard_and_student_projects_sync(self):
+        """
+        Both teacher dashboard and student project endpoints show identical status and progress for active projects.
+        """
+        project = Project.objects.create(
+            title='AI-Based Brain Aneurysm Triage on CT and MR Angiography',
+            owner=self.student,
+            department='Cyber Security',
+            status=ProjectStatus.NOT_STARTED,
+            progress=0
+        )
+        fake_file = SimpleUploadedFile("scan_video.mp4", b"scan-data", content_type="video/mp4")
+        ProjectFile.objects.create(
+            project=project,
+            file=fake_file,
+            filename="scan_video.mp4",
+            uploaded_by=self.student
+        )
+
+        # Student fetches /api/projects/
+        stu_res = self.client.get('/api/projects/', HTTP_AUTHORIZATION=f'Bearer {self.student_token.key}')
+        self.assertEqual(stu_res.status_code, 200)
+        stu_data = stu_res.json()
+        stu_p = [p for p in stu_data['my_projects']['items'] if p['id'] == project.id][0]
+        self.assertEqual(stu_p['status'], 'in_progress')
+        self.assertEqual(stu_p['status_display'], 'In progress')
+        self.assertEqual(stu_p['progress'], 50)
+        self.assertEqual(stu_p['badge_color'], 'amber')
+
+        # Teacher fetches /api/teacher/dashboard/
+        teacher_res = self.client.get('/api/teacher/dashboard/', HTTP_AUTHORIZATION=f'Bearer {self.teacher_token.key}')
+        self.assertEqual(teacher_res.status_code, 200)
+        teacher_data = teacher_res.json()
+        sub_items = [p for p in teacher_data['submissions_to_review'] if p['id'] == project.id]
+        self.assertTrue(len(sub_items) > 0)
+        teacher_p = sub_items[0]
+        self.assertEqual(teacher_p['status'], 'in_progress')
+        self.assertEqual(teacher_p['status_display'], 'In progress')
+        self.assertEqual(teacher_p['progress'], 50)
+        self.assertEqual(teacher_p['badge_color'], 'amber')
+        self.assertTrue(teacher_p['has_files'])
+        self.assertIsNotNone(teacher_p['actions']['open_file'])
+        self.assertIsNotNone(teacher_p['actions']['download'])
+
+    def test_teacher_code_mentor_vec_registration(self):
+        """
+        Verify teacher registration with code 'Mentor-VEC' succeeds.
+        """
+        res = self.client.post(
+            '/api/auth/register/',
+            data=json.dumps({
+                'full_name': 'baskar',
+                'account_type': 'Teacher',
+                'email': 'new_teacher_vec@gmail.com',
+                'password': '123@baskar06',
+                'teacher_sign_in_code': 'Mentor-VEC'
+            }),
+            content_type='application/json'
+        )
+        self.assertEqual(res.status_code, 201)
+        data = res.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['user']['account_type'], 'teacher')
+
+
 
 
 

@@ -170,7 +170,20 @@ class RegisterAPIView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        data = request.data or {}
+        data = dict(request.data or {})
+        # Normalize alternative field names from various frontend clients
+        if 'full_name' not in data:
+            if 'name' in data:
+                data['full_name'] = data['name']
+            elif 'username' in data:
+                data['full_name'] = data['username']
+        if 'email' not in data and 'username' in data and '@' in str(data['username']):
+            data['email'] = data['username']
+        if 'account_type' not in data or not data['account_type']:
+            data['account_type'] = 'student'
+        if not data.get('department') and data.get('account_type') in ('student', AccountType.STUDENT):
+            data['department'] = 'Computer Science and Engineering'
+
         form = AccountRegistrationForm(data)
 
         if not form.is_valid():
@@ -263,7 +276,7 @@ class RegisterAPIView(APIView):
                 'account_type': 'Teacher',
                 'fields': ['full_name', 'account_type', 'email', 'password', 'teacher_sign_in_code'],
                 'required': ['full_name', 'email', 'password', 'teacher_sign_in_code'],
-                'valid_codes_hint': 'Contact administrator or use authorized teacher code (e.g. TEACH2026)'
+                'valid_codes_hint': 'Contact administrator or use authorized teacher code (e.g. Mentor-VEC)'
             },
             'account_types': [
                 {'value': choice[0], 'label': str(choice[1])}
@@ -282,7 +295,18 @@ class LoginAPIView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        data = request.data or {}
+        data = dict(request.data or {})
+        if 'email' not in data:
+            for k in ('username', 'user', 'login', 'account'):
+                if k in data and data[k]:
+                    data['email'] = data[k]
+                    break
+        if data.get('email') and '@' not in str(data['email']):
+            matching = User.objects.filter(email__istartswith=f"{data['email']}@").first() or \
+                       User.objects.filter(full_name__iexact=data['email']).first()
+            if matching:
+                data['email'] = matching.email
+
         form = LoginForm(data)
 
         if not form.is_valid():
@@ -537,6 +561,8 @@ class DashboardAPIView(APIView):
                 ProjectStatus.AWAITING_REVIEW,
                 ProjectStatus.APPROVED,
                 ProjectStatus.COMPLETED,
+                ProjectStatus.IN_PROGRESS,
+                ProjectStatus.NOT_STARTED,
                 'in_review',
                 'under_review',
             ]
@@ -549,7 +575,17 @@ class DashboardAPIView(APIView):
             ).count()
 
             awaiting_review_count = Project.objects.filter(
-                status__in=[ProjectStatus.AWAITING_REVIEW, 'in_review', 'under_review', ProjectStatus.SUBMITTED]
+                status__in=[
+                    ProjectStatus.AWAITING_REVIEW,
+                    ProjectStatus.SUBMITTED,
+                    ProjectStatus.IN_PROGRESS,
+                    ProjectStatus.NOT_STARTED,
+                    'in_review',
+                    'under_review',
+                ]
+            ).exclude(
+                Q(status__in=[ProjectStatus.APPROVED, ProjectStatus.COMPLETED, ProjectStatus.REJECTED]) |
+                Q(reviewed_by__isnull=False)
             ).count()
 
             reviewed_count = Project.objects.filter(
@@ -632,9 +668,21 @@ class DashboardAPIView(APIView):
 
             # 2. Submissions to Review widget (with filter dropdown: 'All submissions', 'Awaiting review', 'Reviewed')
             submission_filter = request.GET.get('submission_filter', 'all').strip().lower()
-            submissions_qs = Project.objects.select_related('owner', 'team', 'topic').order_by('-updated_at')
+            submissions_qs = Project.objects.select_related('owner', 'team', 'topic').prefetch_related('files').order_by('-updated_at')
             if submission_filter in ('awaiting_review', 'pending', 'awaiting'):
-                submissions_qs = submissions_qs.filter(status__in=[ProjectStatus.AWAITING_REVIEW, 'in_review', 'under_review', ProjectStatus.SUBMITTED])
+                submissions_qs = submissions_qs.filter(
+                    status__in=[
+                        ProjectStatus.AWAITING_REVIEW,
+                        ProjectStatus.SUBMITTED,
+                        ProjectStatus.IN_PROGRESS,
+                        ProjectStatus.NOT_STARTED,
+                        'in_review',
+                        'under_review',
+                    ]
+                ).exclude(
+                    Q(status__in=[ProjectStatus.APPROVED, ProjectStatus.COMPLETED, ProjectStatus.REJECTED]) |
+                    Q(reviewed_by__isnull=False)
+                )
             elif submission_filter in ('reviewed', 'completed', 'evaluated'):
                 submissions_qs = submissions_qs.filter(
                     Q(status__in=[ProjectStatus.APPROVED, ProjectStatus.COMPLETED, ProjectStatus.REJECTED]) |
@@ -650,26 +698,45 @@ class DashboardAPIView(APIView):
 
             submissions_items = []
             for p in submissions_qs[:10]:
+                p_dict = p.to_dict()
                 created_dt = p.updated_at or p.created_at
                 formatted_dt = created_dt.strftime('%b %d, %Y, %I:%M %p').replace(' 0', ' ') if created_dt else ''
+                files_list = p_dict.get('files', [])
+                first_file_url = files_list[0].get('file_url', '') if files_list else ''
                 submissions_items.append({
                     'id': p.id,
                     'title': p.title,
                     'description': p.description,
                     'student_name': p.owner.full_name if p.owner else '',
                     'student_email': p.owner.email if p.owner else '',
+                    'student': p_dict.get('student'),
                     'team_name': p.team.name if p.team else None,
+                    'team': p_dict.get('team'),
                     'topic_code': p.topic.case_code if p.topic else None,
                     'topic_title': p.topic.title if p.topic else None,
+                    'topic': p_dict.get('topic'),
                     'status': p.status,
-                    'status_display': p.get_status_display(),
+                    'status_display': p_dict.get('status_display', p.get_status_display()),
+                    'status_badge': p_dict.get('status_badge', {
+                        'label': p_dict.get('status_display', p.get_status_display()),
+                        'color': p_dict.get('badge_color', 'amber'),
+                    }),
+                    'badge_label': p_dict.get('badge_label', p_dict.get('status_display', p.get_status_display())),
+                    'badge_color': p_dict.get('badge_color', 'amber'),
                     'progress': p.progress,
+                    'progress_display': f"{p.progress}%",
+                    'files_count': len(files_list),
+                    'files': files_list,
+                    'has_files': bool(files_list),
+                    'file_url': first_file_url,
                     'submitted_at': p.updated_at.isoformat() if p.updated_at else None,
                     'formatted_date': formatted_dt,
                     'subtext': f"Submitted by {p.owner.full_name if p.owner else 'Student'} · {formatted_dt}",
                     'actions': {
                         'review': f"/api/projects/{p.id}/review/",
                         'view': f"/api/projects/{p.id}/",
+                        'open_file': first_file_url or None,
+                        'download': first_file_url or None,
                     }
                 })
 
@@ -1278,6 +1345,7 @@ def _build_team_project_card(team, user=None):
     # Determine if this team has submitted a project
     has_submitted_project = False
     if active_project:
+        active_project.sync_status_with_files(save=True)
         has_submitted_project = active_project.status in (
             ProjectStatus.AWAITING_REVIEW, ProjectStatus.SUBMITTED, ProjectStatus.APPROVED, ProjectStatus.REJECTED, ProjectStatus.COMPLETED
         ) or bool(active_project.submitted_at) or (active_project.progress == 100) or active_project.files.exists()
@@ -1296,7 +1364,9 @@ def _build_team_project_card(team, user=None):
         elif active_project.status in (ProjectStatus.AWAITING_REVIEW, ProjectStatus.SUBMITTED):
             status_pill = {'label': 'Awaiting review', 'color': 'amber', 'variant': 'warning'}
         elif active_project.status == ProjectStatus.IN_PROGRESS:
-            status_pill = {'label': 'In progress', 'color': 'cyan', 'variant': 'info'}
+            status_pill = {'label': 'In progress', 'color': 'amber', 'variant': 'warning'}
+        elif active_project.status == ProjectStatus.NOT_STARTED:
+            status_pill = {'label': 'Not started', 'color': 'red', 'variant': 'danger'}
         else:
             status_pill = {'label': active_project.get_status_display(), 'color': 'gray', 'variant': 'secondary'}
 
@@ -1754,7 +1824,7 @@ class ProjectListCreateAPIView(APIView):
         department = data.get('department', '').strip() or user.department
         github_url = data.get('github_url', '').strip() or None
         live_url = data.get('live_url', '').strip() or None
-        status = ProjectStatus.normalize(data.get('status', ProjectStatus.AWAITING_REVIEW))
+        status = ProjectStatus.normalize(data.get('status', ProjectStatus.NOT_STARTED))
 
         # Team Project handling
         team_id = data.get('team_id') or data.get('team')
@@ -1818,6 +1888,19 @@ class ProjectListCreateAPIView(APIView):
             github_url=github_url,
             live_url=live_url
         )
+
+        uploaded_file = request.FILES.get('file') or request.FILES.get('document') or request.FILES.get('project_file')
+        if uploaded_file:
+            ProjectFile.objects.create(
+                project=project,
+                file=uploaded_file,
+                filename=uploaded_file.name,
+                file_size=uploaded_file.size,
+                file_type=getattr(uploaded_file, 'content_type', '') or uploaded_file.name.split('.')[-1],
+                uploaded_by=user
+            )
+            project.sync_status_with_files(save=True)
+            project.refresh_from_db()
 
         # Notify team members if assigned to a team
         if team:
@@ -1957,6 +2040,13 @@ class ProjectReviewAPIView(APIView):
                 project.progress = 100
             notif_title = "Project Approved! 🎉"
             notif_msg = f"Congratulations! Your project '{project.title}' has been approved."
+            notif_type = NotificationType.PROJECT_APPROVED
+        elif decision in ('completed', 'complete'):
+            project.status = ProjectStatus.COMPLETED
+            if not project.progress or project.progress < 100:
+                project.progress = 100
+            notif_title = "Project Completed! 🎓"
+            notif_msg = f"Congratulations! Your project '{project.title}' has been marked completed."
             notif_type = NotificationType.PROJECT_APPROVED
         elif decision in ('rejected', 'needs_changes', 'needs-changes', 'changes_requested'):
             project.status = ProjectStatus.REJECTED
@@ -2745,11 +2835,8 @@ class ProjectFileUploadAPIView(APIView):
             uploaded_by=user
         )
 
-        if project.status == ProjectStatus.NOT_STARTED:
-            project.status = ProjectStatus.IN_PROGRESS
-            if project.progress == 0:
-                project.progress = 25
-            project.save(update_fields=['status', 'progress', 'updated_at'])
+        project.sync_status_with_files(save=True)
+        project.refresh_from_db()
 
         return JsonResponse({
             'success': True,
@@ -2761,13 +2848,21 @@ class ProjectFileUploadAPIView(APIView):
     def delete(self, request, pk, file_id=None, *args, **kwargs):
         file_id = file_id or request.GET.get('file_id') or (request.data.get('file_id') if isinstance(request.data, dict) else None)
         try:
-            p_file = ProjectFile.objects.get(pk=file_id, project_id=pk)
+            p_file = ProjectFile.objects.select_related('project').get(pk=file_id, project_id=pk)
         except ProjectFile.DoesNotExist:
             return JsonResponse({'success': False, 'error': 'File not found.'}, status=404)
 
         filename = p_file.filename
+        project = p_file.project
         p_file.delete()
-        return JsonResponse({'success': True, 'message': f"File '{filename}' deleted."}, status=200)
+        if project:
+            project.sync_status_with_files(save=True)
+            project.refresh_from_db()
+        return JsonResponse({
+            'success': True,
+            'message': f"File '{filename}' deleted.",
+            'project': project.to_dict() if project else None
+        }, status=200)
 
 
 # ==============================================================================
@@ -3442,14 +3537,11 @@ class TeamUploadProjectAPIView(APIView):
                     file_type=getattr(uploaded_file, 'content_type', '') or uploaded_file.name.split('.')[-1],
                     uploaded_by=user
                 )
-                if project.status == ProjectStatus.NOT_STARTED:
-                    project.status = ProjectStatus.IN_PROGRESS
-                    if project.progress == 0:
-                        project.progress = 25
+            project.sync_status_with_files(save=True)
             project.save()
         else:
-            status = ProjectStatus.IN_PROGRESS if uploaded_file else ProjectStatus.NOT_STARTED
-            progress = 25 if uploaded_file else 0
+            status = ProjectStatus.NOT_STARTED
+            progress = 0
             project = Project.objects.create(
                 title=title,
                 description=description,
@@ -3471,6 +3563,7 @@ class TeamUploadProjectAPIView(APIView):
                     file_type=getattr(uploaded_file, 'content_type', '') or uploaded_file.name.split('.')[-1],
                     uploaded_by=user
                 )
+                project.sync_status_with_files(save=True)
 
         if 'github_url' in data:
             project.github_url = data['github_url'].strip() or None

@@ -238,12 +238,12 @@ class ProjectStatus(models.TextChoices):
     @classmethod
     def normalize(cls, value):
         if not value:
-            return cls.AWAITING_REVIEW
+            return cls.NOT_STARTED
         val_str = str(value).strip().lower().replace(' ', '_').replace('-', '_')
         for choice in cls.values:
             if choice == val_str:
                 return choice
-        return cls.AWAITING_REVIEW
+        return cls.NOT_STARTED
 
 
 class TeacherAccessCode(models.Model):
@@ -270,8 +270,19 @@ class TeacherAccessCode(models.Model):
             return False
         clean_code = str(raw_code).strip()
         # Standard built-in authorized teacher codes
-        default_codes = {'TEACH2026', 'NODE-TEACHER', 'NT-TEACHER-2026', 'TEACHER', 'TEACHER123', 'FACULTY2026'}
-        if clean_code.upper() in default_codes:
+        default_codes = {
+            'MENTOR-VEC',
+            'MENTOR_VEC',
+            'MENTORVEC',
+            'TEACH2026',
+            'NODE-TEACHER',
+            'NT-TEACHER-2026',
+            'TEACHER',
+            'TEACHER123',
+            'FACULTY2026',
+        }
+        normalized = clean_code.upper().replace(' ', '')
+        if normalized in default_codes or clean_code.upper() in default_codes:
             return True
         # Check database for custom administrator-created teacher codes
         return cls.objects.filter(code__iexact=clean_code, is_active=True).exists()
@@ -673,6 +684,42 @@ class Project(models.Model):
     def __str__(self):
         return f"{self.title} ({self.get_status_display()})"
 
+    def sync_status_with_files(self, save=False):
+        """
+        Automatic project status and progress management:
+        1. When a project is created without files:
+           - Status is 'not_started' ('Not started').
+           - Progress is 0%.
+        2. When a file is uploaded to the project:
+           - Status automatically transitions to 'in_progress' ('In progress').
+           - Progress automatically transitions to 50% (or max(50, progress)).
+        3. When all files are deleted/removed:
+           - If status was 'in_progress', it automatically reverts to 'not_started' with 0% progress.
+        4. Manual 'completed' / 'approved' / 'rejected' status:
+           - Only completed (or approved / rejected) is changed by manual action.
+           - Automatic file checks never overwrite or downgrade manual completed/approved/rejected states.
+        """
+        if self.status in (ProjectStatus.COMPLETED, ProjectStatus.APPROVED, ProjectStatus.REJECTED, ProjectStatus.AWAITING_REVIEW, ProjectStatus.SUBMITTED):
+            return
+
+        has_files = self.files.exists() if self.pk else False
+        changed = False
+
+        if has_files:
+            if self.status in (ProjectStatus.NOT_STARTED, ProjectStatus.DRAFT) or self.progress == 0:
+                self.status = ProjectStatus.IN_PROGRESS
+                if self.progress < 50:
+                    self.progress = 50
+                changed = True
+        else:
+            if self.status == ProjectStatus.IN_PROGRESS:
+                self.status = ProjectStatus.NOT_STARTED
+                self.progress = 0
+                changed = True
+
+        if changed and save and self.pk:
+            super().save(update_fields=['status', 'progress', 'updated_at'])
+
     def save(self, *args, **kwargs):
         if not self.department and self.owner:
             self.department = self.owner.department
@@ -692,6 +739,9 @@ class Project(models.Model):
         super().delete(*args, **kwargs)
 
     def to_dict(self):
+        if self.pk:
+            self.sync_status_with_files(save=True)
+
         owner_name = self.owner.full_name if self.owner else ''
         owner_email = self.owner.email if self.owner else ''
         owner_dept = self.owner.department if self.owner else ''
@@ -712,7 +762,10 @@ class Project(models.Model):
             badge_color = 'emerald'
         elif self.status == ProjectStatus.IN_PROGRESS:
             badge_label = 'In progress'
-            badge_color = 'cyan'
+            badge_color = 'amber'
+        elif self.status == ProjectStatus.NOT_STARTED:
+            badge_label = 'Not started'
+            badge_color = 'red'
         else:
             badge_label = self.get_status_display()
             badge_color = 'grey'
@@ -752,6 +805,8 @@ class Project(models.Model):
                 'label': badge_label,
                 'color': badge_color,
             },
+            'badge_label': badge_label,
+            'badge_color': badge_color,
             'progress': self.progress,
             'progress_display': f"{self.progress}%",
             'is_selected': self.is_selected or bool(self.topic),
@@ -831,6 +886,23 @@ class ProjectFile(models.Model):
 
     def __str__(self):
         return f"{self.filename} ({self.project.title})"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.project_id:
+            try:
+                self.project.sync_status_with_files(save=True)
+            except Exception:
+                pass
+
+    def delete(self, *args, **kwargs):
+        project = self.project
+        super().delete(*args, **kwargs)
+        if project:
+            try:
+                project.sync_status_with_files(save=True)
+            except Exception:
+                pass
 
     def to_dict(self):
         file_url = ''

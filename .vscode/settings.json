@@ -1,0 +1,9 @@
+{
+  "files.autoSave": "afterDelay",
+  "files.autoSaveDelay": 500,
+  "sqlite.autoRefresh": true,
+  "sqlite.refreshInterval": 1000,
+  "sqlite.defaultDatabase": "${workspaceFolder}/db.sqlite3",
+  "sqliteViewer.autoRefresh": true,
+  "workbench.editor.enablePreview": false
+}
