@@ -57,7 +57,6 @@ def _resolve_user(request):
     Resolves the authenticated user from:
     1. request.user (Django session / TokenAuthMiddleware)
     2. Authorization header (Bearer / Token)
-    3. Dev query param / header in local development
     """
     if getattr(request, 'user', None) and request.user.is_authenticated:
         return request.user
@@ -75,19 +74,6 @@ def _resolve_user(request):
                     return token.user
             except AuthToken.DoesNotExist:
                 pass
-
-    # Development helper: allow testing dashboard by email or user_id
-    dev_email = request.GET.get('user_email') or request.headers.get('X-User-Email')
-    if dev_email:
-        user = User.objects.filter(email__iexact=dev_email).first()
-        if user and user.is_active:
-            return user
-
-    dev_user_id = request.GET.get('user_id')
-    if dev_user_id and str(dev_user_id).isdigit():
-        user = User.objects.filter(id=int(dev_user_id)).first()
-        if user and user.is_active:
-            return user
 
     return None
 

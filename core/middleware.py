@@ -1,4 +1,5 @@
-from django.http import HttpResponse
+from django.conf import settings
+from django.http import HttpResponse, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import resolve, Resolver404
 from core.models import AuthToken, User
@@ -35,7 +36,7 @@ class CorsMiddleware(MiddlewareMixin):
         else:
             response['Access-Control-Allow-Headers'] = (
                 'Content-Type, Authorization, X-Requested-With, X-CSRFToken, '
-                'Accept, Origin, Cache-Control, Pragma, Expires, User-Agent, X-User-Email, X-User-Id'
+                'Accept, Origin, Cache-Control, Pragma, Expires, User-Agent'
             )
 
         response['Access-Control-Expose-Headers'] = 'Content-Type, Authorization, X-CSRFToken, Location, X-Total-Count'
@@ -74,7 +75,6 @@ class TokenAuthMiddleware(MiddlewareMixin):
     """
     Middleware that parses 'Authorization: Bearer <key>' or 'Authorization: Token <key>'
     and attaches the authenticated User object to request.user.
-    Also supports X-User-Email header for development flexibility.
     """
 
     def process_request(self, request):
@@ -92,12 +92,22 @@ class TokenAuthMiddleware(MiddlewareMixin):
                 except AuthToken.DoesNotExist:
                     pass
 
-        # Check X-User-Email header for development fallback
-        user_email = request.headers.get('X-User-Email') or request.META.get('HTTP_X_USER_EMAIL')
-        if user_email:
-            user = User.objects.filter(email__iexact=user_email).first()
-            if user and user.is_active:
-                request.user = user
-                return None
+        return None
 
+
+class LegacyApiMiddleware(MiddlewareMixin):
+    """
+    The original core.urls endpoints have no login or ownership checks, so they are
+    off unless LEGACY_API_ENABLED is set. Only the routes the portal needs stay open.
+    """
+    OPEN = {'auth-register', 'auth-login', 'auth-logout', 'register', 'login', 'logout'}
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        if settings.LEGACY_API_ENABLED:
+            return None
+        match = request.resolver_match
+        if match.route.startswith(('admin/', 'api/portal/')) or match.url_name in self.OPEN:
+            return None
+        if match.url_name and getattr(view_func, '__module__', '') == 'core.views':
+            return JsonResponse({'success': False, 'message': 'This endpoint is no longer available.'}, status=404)
         return None

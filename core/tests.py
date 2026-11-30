@@ -1,3 +1,4 @@
+from django.test import override_settings
 import json
 from django.utils import timezone
 from django.test import TestCase, Client
@@ -14,6 +15,7 @@ from core.models import (
 User = get_user_model()
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class AuthBackendTests(TestCase):
     def setUp(self):
         self.client = Client()
@@ -1845,6 +1847,7 @@ class AuthBackendTests(TestCase):
         self.assertEqual(alice_res.json()['candidates'][0]['full_name'], 'Alice Wonderland')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeamChatBackendTests(TestCase):
     """
     Comprehensive test suite for Workspace / Team Chat:
@@ -2192,6 +2195,7 @@ class TeamChatBackendTests(TestCase):
         self.assertFalse(TeamMessage.objects.filter(id=msg_id).exists())
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class PersonalChatBackendTests(TestCase):
     """
     Comprehensive test suite for Workspace / Chat (Personal 1-on-1 Direct Messaging):
@@ -2500,6 +2504,7 @@ class PersonalChatBackendTests(TestCase):
         self.assertEqual(none_res.status_code, 404)
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class QueriesWorkspaceBackendTests(TestCase):
     """
     Comprehensive test suite for Workspace / Queries (Questions & Answers):
@@ -2696,6 +2701,7 @@ class QueriesWorkspaceBackendTests(TestCase):
         self.assertFalse(Query.objects.filter(id=q.id).exists())
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class NotificationPanelBackendTests(TestCase):
     """
     Comprehensive test suite for the updated Student Dashboard Notification Panel
@@ -2826,6 +2832,7 @@ class NotificationPanelBackendTests(TestCase):
         self.assertEqual(data['notification']['badge'], 'Node Theory')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeacherDashboardBackendTests(TestCase):
     """
     Comprehensive tests for the Teacher Dashboard (Workspace / Teacher dashboard):
@@ -3145,6 +3152,7 @@ class TeacherDashboardBackendTests(TestCase):
         self.assertIn('reply', activity_types)
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeacherStudentProjectsBackendTests(TestCase):
     """
     Comprehensive tests for the Teacher 'Student projects' screen (Screenshot: media_1795195613043_d9d98119.png):
@@ -3439,6 +3447,7 @@ class TeacherStudentProjectsBackendTests(TestCase):
         self.assertEqual(latest_notif.title, 'Project Approved! 🎉')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class DataTopicsBackendTests(TestCase):
     """
     Test suite for Teacher Dashboard Section 3: Workspace / Data (Screenshot: media_1795197028583_babd1550.png).
@@ -3697,6 +3706,7 @@ class DataTopicsBackendTests(TestCase):
         self.assertFalse(Topic.objects.filter(case_code='TEMP99').exists())
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeacherStudentTeamsProjectsBackendTests(TestCase):
     """
     Test suite for Teacher Dashboard Section 4:
@@ -3992,6 +4002,7 @@ class TeacherStudentTeamsProjectsBackendTests(TestCase):
         self.assertEqual(search_res.json()['teams'][0]['name'], 'xander')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeacherQueriesBackendTests(TestCase):
     """
     Test suite for Teacher Dashboard Section 5:
@@ -4191,6 +4202,7 @@ class TeacherQueriesBackendTests(TestCase):
         self.assertEqual(self.query.response, 'updated comprehensive answer for sample 1')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class TeacherActivityNotificationsBackendTests(TestCase):
     """
     Comprehensive test suite for the Teacher Activity Notification Modal
@@ -4367,6 +4379,7 @@ class TeacherActivityNotificationsBackendTests(TestCase):
         self.assertEqual(teacher_data['notifications'][0]['tag'], '')
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class NetworkAndCORSConnectionTests(TestCase):
     """
     Tests ensuring frontend cross-origin requests, preflight OPTIONS,
@@ -4462,6 +4475,7 @@ class NetworkAndCORSConnectionTests(TestCase):
         self.assertIn('rouf', data['workspace']['full_greeting'])
 
 
+@override_settings(LEGACY_API_ENABLED=True)
 class ProjectAutomaticStatusProgressTests(TestCase):
     def setUp(self):
         self.client = Client()

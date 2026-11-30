@@ -124,6 +124,9 @@ class User(AbstractBaseUser, PermissionsMixin):
         default=''
     )
 
+    post = models.CharField(_('Position'), max_length=50, blank=True, default='')
+    avatar = models.FileField(_('Profile picture'), upload_to='avatars/%Y/%m/', blank=True, default='')
+
     is_active = models.BooleanField(
         _('Active'),
         default=True,
@@ -673,6 +676,12 @@ class Project(models.Model):
     reviewed_at = models.DateTimeField(_('Reviewed At'), null=True, blank=True)
     submitted_at = models.DateTimeField(_('Submitted At'), null=True, blank=True)
     grade = models.CharField(_('Grade'), max_length=50, blank=True, default='')
+    # A team copy of a personal project, and the version of it that was shared.
+    shared_from = models.ForeignKey(
+        'self', related_name='shared_copies', on_delete=models.SET_NULL, null=True, blank=True
+    )
+    share_snapshot = models.TextField(blank=True, default='')
+    attachment_version = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
